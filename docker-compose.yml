@@ -1,0 +1,59 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: riskdesk
+      MYSQL_USER: riskdesk
+      MYSQL_PASSWORD: riskdesk-local-password
+      MYSQL_ROOT_PASSWORD: root-local-password
+    ports:
+      - "3306:3306"
+    volumes:
+      - riskdesk_mysql:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "riskdesk", "-priskdesk-local-password"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - riskdesk_redis:/data
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_NAME: riskdesk
+      DB_USER: riskdesk
+      DB_PASSWORD: riskdesk-local-password
+      REDIS_ENABLED: "true"
+      REDIS_URL: redis://redis:6379/0
+      SESSION_SECRET: docker-development-secret-change-me
+      AI_PROVIDER: local
+    ports:
+      - "8000:8000"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_started
+  web:
+    image: node:22-alpine
+    working_dir: /workspace/frontend
+    volumes:
+      - ./:/workspace
+      - riskdesk_node_modules:/workspace/frontend/node_modules
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
+    ports:
+      - "5173:5173"
+    depends_on:
+      - api
+volumes:
+  riskdesk_mysql:
+  riskdesk_redis:
+  riskdesk_node_modules:
