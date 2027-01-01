@@ -1,47 +1,90 @@
+# Copy .env.example to .env and set real local values first.
+# No credentials are hardcoded in this file.
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-riskdesk}
+      POSTGRES_USER: ${POSTGRES_USER:-riskdesk}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ports:
+      - "5432:5432"
+    volumes:
+      - riskdesk_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-riskdesk} -d ${POSTGRES_DB:-riskdesk}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Legacy MySQL, only started with: docker compose --profile mysql up
   mysql:
     image: mysql:8.4
+    profiles: ["mysql"]
     environment:
-      MYSQL_DATABASE: riskdesk
-      MYSQL_USER: riskdesk
-      MYSQL_PASSWORD: riskdesk-local-password
-      MYSQL_ROOT_PASSWORD: root-local-password
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-riskdesk}
+      MYSQL_USER: ${MYSQL_USER:-riskdesk}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
     ports:
       - "3306:3306"
     volumes:
       - riskdesk_mysql:/var/lib/mysql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "riskdesk", "-priskdesk-local-password"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
       interval: 5s
       timeout: 5s
       retries: 20
+
   redis:
     image: redis:7-alpine
     ports:
       - "6379:6379"
     volumes:
       - riskdesk_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
   api:
     build:
       context: .
       dockerfile: Dockerfile
     environment:
-      DB_HOST: mysql
-      DB_PORT: 3306
-      DB_NAME: riskdesk
-      DB_USER: riskdesk
-      DB_PASSWORD: riskdesk-local-password
+      DATABASE_URL: postgresql://${POSTGRES_USER:-riskdesk}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-riskdesk}
       REDIS_ENABLED: "true"
       REDIS_URL: redis://redis:6379/0
-      SESSION_SECRET: docker-development-secret-change-me
-      AI_PROVIDER: local
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env}
+      AI_PROVIDER: ${AI_PROVIDER:-local}
     ports:
       - "8000:8000"
     depends_on:
-      mysql:
+      postgres:
         condition: service_healthy
       redis:
-        condition: service_started
+        condition: service_healthy
+
+  # Separate worker process: subscribes to order events on Redis pub/sub,
+  # publishes heartbeats, serves /health and /metrics on port 9100.
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["python", "-m", "app.worker"]
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-riskdesk}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-riskdesk}
+      REDIS_ENABLED: "true"
+      REDIS_URL: redis://redis:6379/0
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env}
+      WORKER_HEALTH_PORT: "9100"
+    ports:
+      - "9100:9100"
+    depends_on:
+      redis:
+        condition: service_healthy
+
   web:
     image: node:22-alpine
     working_dir: /workspace/frontend
@@ -53,7 +96,9 @@ services:
       - "5173:5173"
     depends_on:
       - api
+
 volumes:
+  riskdesk_postgres:
   riskdesk_mysql:
   riskdesk_redis:
   riskdesk_node_modules:

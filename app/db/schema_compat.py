@@ -18,8 +18,19 @@ def upgrade_existing_schema(connection: Connection) -> None:
             "take_profit": "NUMERIC(24, 8) NULL",
         },
     }
+    # MySQL accepts backtick quoting; PostgreSQL/SQLite use double quotes.
+    quote = "`" if connection.dialect.name == "mysql" else '"'
     for table, columns in additions.items():
-        existing = {column["name"] for column in inspector.get_columns(table)} if inspector.has_table(table) else set()
+        existing = (
+            {column["name"] for column in inspector.get_columns(table)}
+            if inspector.has_table(table)
+            else set()
+        )
         for column, definition in columns.items():
             if column not in existing:
-                connection.execute(text(f"ALTER TABLE `{table}` ADD COLUMN `{column}` {definition}"))
+                connection.execute(
+                    text(
+                        f"ALTER TABLE {quote}{table}{quote} "
+                        f"ADD COLUMN {quote}{column}{quote} {definition}"
+                    )
+                )
