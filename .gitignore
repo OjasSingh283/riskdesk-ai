@@ -12,3 +12,4 @@ riskdesk-*.log
 riskdesk-*-cookies.txt
 riskdesk-cookies.txt
 frontend/tsconfig.tsbuildinfo
+cpp/build/
