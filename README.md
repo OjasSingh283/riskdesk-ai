@@ -73,7 +73,7 @@ If Docker Desktop is installed, the full local stack can run with:
 docker compose up --build
 ```
 
-Then open `http://localhost:5173`. Docker uses its own MySQL volume and credentials from `docker-compose.yml`; it does not modify your existing Windows MySQL database.
+Then open `http://localhost:5173`. Docker Compose now defaults to PostgreSQL and reads credentials from your `.env` file (copy `.env.example` to `.env` and set real local values first); no credentials are hardcoded in `docker-compose.yml`. MySQL remains available under the `mysql` Compose profile.
 
 ## Optional Gemini AI
 
@@ -84,7 +84,7 @@ The default `AI_PROVIDER=local` is free and works without an API key. To use Gem
 3. Open the project file:
 
 ```text
-C:\Users\artic\ProjectBS\.env
+.env
 ```
 
 4. Set:
@@ -131,3 +131,45 @@ http://127.0.0.1:8000/api/ready
 - Equity, forex, and commodity quotes use safe local simulation by default. A production deployment needs a data vendor and license appropriate to the intended use.
 - Short selling, leverage, and live brokerage execution are intentionally not enabled by default.
 - Gemini is optional; the local Risk Desk remains the no-cost fallback.
+
+## Architecture
+
+```text
+React web client ──HTTP/WebSocket──> FastAPI API ──> PostgreSQL (default)
+                                          │              or MySQL / SQLite
+                                          └──Redis pub/sub──> Worker service
+                                                                 │ /health /metrics :9100
+C++ analytics engine (cpp/) mirrors the Python risk calculations
+```
+
+- **API** (`app/main.py`): auth, orders, positions, market data, risk snapshots.
+- **Worker** (`app/worker.py`): separate process subscribing to `riskdesk.orders`
+  events on Redis pub/sub, publishing heartbeats, structured JSON logs, and
+  Prometheus-style counters at `http://localhost:9100/metrics`
+  (`/health` for probes).
+- **Database**: set `DATABASE_URL` to `postgresql://...`, `mysql://...`, or
+  `sqlite:///...`; async drivers (asyncpg/aiomysql/aiosqlite) are selected
+  automatically. Without `DATABASE_URL`, the legacy `DB_*` MySQL settings apply.
+  Run migrations with `alembic upgrade head` against the same `DATABASE_URL`.
+- **C++ analytics** (`cpp/`): RSI-14, Sharpe, max drawdown, and concentration
+  with the same semantics/rounding as `app/services/analytics.py`, plus tests
+  and a benchmark:
+
+  ```bash
+  cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release
+  cmake --build cpp/build
+  ctest --test-dir cpp/build --output-on-failure
+  python3 scripts/benchmark_analytics.py --binary cpp/build/riskdesk-analytics
+  ```
+
+## CI and deployment
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request:
+Python tests + compile check, frontend build, C++ build/tests/benchmark smoke
+test, Docker image build, and Compose validation.
+
+AWS deployment is **not** configured yet: the workflow contains a manual,
+gated placeholder job. The owner must first create/configure an AWS account,
+OIDC role, container registry, and service (e.g. ECS or App Runner), then
+replace the placeholder step. The Docker image and Compose stack are
+deploy-ready; no AWS resources are created by this repository.
